@@ -105,17 +105,14 @@ def transfer_reinhard(content, reference, single_precision=False):
         [0.0402, 0.0782, 0.8444],
     ])
 
+    # Use the orthonormal l-alpha-beta basis, rather than rounded coefficients
+    # whose nonzero row sums create spurious chroma variation in gray gradients.
     m2 = np.array([
-        [0.5774, 0.4082, 0.7071],
-        [0.5774, 0.4082, -0.7071],
-        [0.5774, -0.8165, 0.0000],
-    ])
-
-    m3 = np.array([
-        [0.5774, 0.5774, 0.5774],
-        [0.4082, 0.4082, -0.8165],
-        [0.7071, -0.7071, 0.0000],
-    ])
+        [1, 1, 1],
+        [1, 1, -1],
+        [1, -2, 0],
+    ]) / np.sqrt([3, 6, 2])
+    m3 = m2.T
 
     m4 = np.array([
         [4.4679, -1.2186, 0.0497],
@@ -126,18 +123,38 @@ def transfer_reinhard(content, reference, single_precision=False):
     # Avoid log of 0. Clipping is used instead of adding epsilon, to avoid
     # taking a log of a small number whose very low output distorts the results.
     # WARN: This differs from the Reinhard paper, where no adjustment is made.
-    lab_content = np.log10(np.maximum(1.0, content.dot(m1))).dot(m2)
-    lab_reference = np.log10(np.maximum(1.0, reference.dot(m1))).dot(m2)
+    def to_lab(rgb):
+        lms = rgb.dot(m1)
+        lab = np.log10(np.maximum(1.0, lms)).dot(m2)
+        # Preserve achromatic chroma through the original lightness floor.
+        # All fully clipped LMS pixels have the same floor and therefore must
+        # share one neutral chroma, including colored near-black pixels.
+        low_gray = np.any(lms < 1.0, axis=1) & np.all(rgb == rgb[:, :1], axis=1)
+        fully_clipped = np.all(lms <= 1.0, axis=1)
+        neutral_chroma = np.log10(m1.sum(axis=0)).dot(m2[:, 1:])
+        lab[low_gray | fully_clipped, 1:] = neutral_chroma
+        return lab
 
-    mu_content = lab_content.mean(axis=0)
-    mu_reference = lab_reference.mean(axis=0)
+    lab_content = to_lab(content)
+    lab_reference = to_lab(reference)
 
-    std_source = np.std(content, axis=0)
-    std_target = np.std(reference, axis=0)
+    # Center on the first pixel before accumulating means and variances:
+    # summing a large constant channel directly can create artificial variance.
+    centered_content = lab_content - lab_content[0]
+    centered_reference = lab_reference - lab_reference[0]
+    mu_content = centered_content.mean(axis=0)
+    mu_reference = centered_reference.mean(axis=0) + lab_reference[0]
+    std_source = np.std(centered_content, axis=0)
+    std_target = np.std(centered_reference, axis=0)
 
-    result = lab_content - mu_content
-    result *= std_target
-    result /= std_source
+    result = centered_content - mu_content
+    # Ignore variation at floating-point roundoff scale so nearly constant
+    # channels do not amplify numerical noise into visible color differences.
+    tolerance = 16 * np.finfo(lab_content.dtype).eps * np.maximum(
+        1, np.max(np.abs(lab_content), axis=0))
+    scale = np.divide(std_target, std_source, out=np.zeros_like(std_source),
+                      where=std_source > tolerance)
+    result *= scale
     result += mu_reference
     result = (10 ** result.dot(m3)).dot(m4)
     # Restore image dimensions.
