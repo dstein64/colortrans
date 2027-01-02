@@ -76,10 +76,24 @@ def transfer_pccm(content, reference, single_precision=False):
     cov_content = np.cov(content, rowvar=False)
     cov_reference = np.cov(reference, rowvar=False)
 
-    eigval_content, eigvec_content = np.linalg.eig(cov_content)
-    eigval_reference, eigvec_reference = np.linalg.eig(cov_reference)
+    # The eigenvalues from eigh are sorted, so components are matched by their amount of variation.
+    eigval_content, eigvec_content = np.linalg.eigh(cov_content)
+    eigval_reference, eigvec_reference = np.linalg.eigh(cov_reference)
+    # Floating-point imprecision can make zero eigenvalues slightly negative.
+    eigval_reference = np.maximum(0, eigval_reference)
 
-    scaling = np.diag(np.sqrt(eigval_reference / eigval_content))
+    # The sign of an eigenvector is arbitrary. Flip the reference eigenvectors that point away
+    # from their content counterparts, which could otherwise swap light and dark.
+    flip = np.sum(eigvec_content * eigvec_reference, axis=0) < 0
+    eigvec_reference[:, flip] *= -1
+
+    # Skip scaling for components with little or no variation (e.g., as with grayscale images),
+    # to avoid dividing by zero or amplifying tiny differences.
+    # WARN: This differs from the PCCM formula, where no adjustment is made.
+    varies = eigval_content > 1e-6 * eigval_content.max()
+    scaling = np.zeros_like(eigval_content)
+    scaling[varies] = np.sqrt(eigval_reference[varies] / eigval_content[varies])
+    scaling = np.diag(scaling)
     transform = eigvec_reference.dot(scaling).dot(eigvec_content.T)
     result = (content - mu_content).dot(transform.T) + mu_reference
     # Restore image dimensions.
