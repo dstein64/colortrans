@@ -30,7 +30,9 @@ def transfer_lhm(content, reference, single_precision=False):
     reference = reference.reshape(-1, shape[-1]).astype(dtype)
 
     def matrix_sqrt(X):
-        eig_val, eig_vec = np.linalg.eig(X)
+        eig_val, eig_vec = np.linalg.eigh(X)
+        # Floating-point imprecision can make zero eigenvalues slightly negative.
+        eig_val = np.maximum(0, eig_val)
         return eig_vec.dot(np.diag(np.sqrt(eig_val))).dot(eig_vec.T)
 
     mu_content = np.mean(content, axis=0)
@@ -40,7 +42,10 @@ def transfer_lhm(content, reference, single_precision=False):
     cov_reference = np.cov(reference, rowvar=False)
 
     result = matrix_sqrt(cov_reference)
-    result = result.dot(np.linalg.inv(matrix_sqrt(cov_content)))
+    # Use the pseudo-inverse to skip scaling for directions with little or no variation (e.g., as
+    # with grayscale images), to avoid dividing by zero or amplifying tiny differences.
+    # WARN: This differs from the LHM formula, which uses the inverse.
+    result = result.dot(np.linalg.pinv(matrix_sqrt(cov_content), rcond=1e-3))
     result = result.dot((content - mu_content).T).T
     result = result + mu_reference
     # Restore image dimensions.
@@ -136,8 +141,8 @@ def transfer_reinhard(content, reference, single_precision=False):
     std_target = np.std(lab_reference, axis=0)
 
     result = lab_content - mu_content
-    # Skip scaling for channels with little or no variation (e.g., color in grayscale images),
-    # to avoid dividing by zero or amplifying tiny differences.
+    # Skip scaling for channels with little or no variation (e.g., alpha and beta for grayscale
+    # images), to avoid dividing by zero or amplifying tiny differences.
     # WARN: This differs from the Reinhard paper, where no adjustment is made.
     varies = std_source > 1e-3
     result[:, varies] *= std_target[varies]
