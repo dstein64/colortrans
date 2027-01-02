@@ -161,6 +161,7 @@ def transfer_reinhard(content, reference, single_precision=False):
     varies = std_source > 1e-3
     result[:, varies] *= std_target[varies]
     result[:, varies] /= std_source[varies]
+    result[:, ~varies] = 0
     result += mu_reference
     result = (10 ** result.dot(m3)).dot(m4)
     # Restore image dimensions.
