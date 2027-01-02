@@ -132,12 +132,16 @@ def transfer_reinhard(content, reference, single_precision=False):
     mu_content = lab_content.mean(axis=0)
     mu_reference = lab_reference.mean(axis=0)
 
-    std_source = np.std(content, axis=0)
-    std_target = np.std(reference, axis=0)
+    std_source = np.std(lab_content, axis=0)
+    std_target = np.std(lab_reference, axis=0)
 
     result = lab_content - mu_content
-    result *= std_target
-    result /= std_source
+    # Skip scaling for channels with little or no variation (e.g., color in grayscale images),
+    # to avoid dividing by zero or amplifying tiny differences.
+    # WARN: This differs from the Reinhard paper, where no adjustment is made.
+    varies = std_source > 1e-3
+    result[:, varies] *= std_target[varies]
+    result[:, varies] /= std_source[varies]
     result += mu_reference
     result = (10 ** result.dot(m3)).dot(m4)
     # Restore image dimensions.
